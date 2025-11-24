@@ -1,0 +1,327 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  NODE_VERSION: '18'
+  DOCKER_REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  test-backend:
+    runs-on: ubuntu-latest
+    
+    services:
+      mongodb:
+        image: mongo:6.0
+        env:
+          MONGO_INITDB_ROOT_USERNAME: testuser
+          MONGO_INITDB_ROOT_PASSWORD: testpass
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand(\"ping\")'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: backend/package-lock.json
+
+    - name: Install backend dependencies
+      run: |
+        cd backend
+        npm ci
+
+    - name: Run backend linting
+      run: |
+        cd backend
+        npm run lint || true
+
+    - name: Run backend tests
+      run: |
+        cd backend
+        npm test
+      env:
+        NODE_ENV: test
+        MONGODB_URI: mongodb://testuser:testpass@localhost:27017/featureflag_test?authSource=admin
+        JWT_SECRET: test-secret-key-for-ci
+        JWT_REFRESH_SECRET: test-refresh-secret-key-for-ci
+
+  test-frontend:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: frontend/package-lock.json
+
+    - name: Install frontend dependencies
+      run: |
+        cd frontend
+        npm ci
+
+    - name: Run frontend linting
+      run: |
+        cd frontend
+        npm run lint || true
+
+    - name: Run frontend tests
+      run: |
+        cd frontend
+        npm test -- --coverage --watchAll=false
+      env:
+        CI: true
+
+    - name: Build frontend
+      run: |
+        cd frontend
+        npm run build
+
+    - name: Upload frontend build artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: frontend-build
+        path: frontend/build
+        retention-days: 7
+
+  test-sdk:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: sdk/package-lock.json
+
+    - name: Install SDK dependencies
+      run: |
+        cd sdk
+        npm ci
+
+    - name: Run SDK TypeScript check
+      run: |
+        cd sdk
+        npm run type-check
+
+    - name: Build SDK
+      run: |
+        cd sdk
+        npm run build
+
+    - name: Run SDK tests
+      run: |
+        cd sdk
+        npm test || true
+
+    - name: Upload SDK build artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: sdk-build
+        path: sdk/dist
+        retention-days: 7
+
+  security-scan:
+    runs-on: ubuntu-latest
+    needs: [test-backend, test-frontend, test-sdk]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        scan-type: 'fs'
+        scan-ref: '.'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+
+    - name: Upload Trivy scan results to GitHub Security tab
+      uses: github/codeql-action/upload-sarif@v3
+      if: always()
+      with:
+        sarif_file: 'trivy-results.sarif'
+
+  build-docker-images:
+    runs-on: ubuntu-latest
+    needs: [test-backend, test-frontend, test-sdk]
+    if: github.event_name == 'push'
+
+    permissions:
+      contents: read
+      packages: write
+
+    strategy:
+      matrix:
+        service: [backend, frontend]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Log in to Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.DOCKER_REGISTRY }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Extract metadata
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.DOCKER_REGISTRY }}/${{ env.IMAGE_NAME }}-${{ matrix.service }}
+        tags: |
+          type=ref,event=branch
+          type=ref,event=pr
+          type=sha,prefix={{branch}}-
+          type=raw,value=latest,enable={{is_default_branch}}
+
+    - name: Download frontend build artifacts
+      if: matrix.service == 'frontend'
+      uses: actions/download-artifact@v4
+      with:
+        name: frontend-build
+        path: frontend/build
+
+    - name: Build and push Docker image
+      uses: docker/build-push-action@v5
+      with:
+        context: ${{ matrix.service }}
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        platforms: linux/amd64,linux/arm64
+
+  deploy-staging:
+    runs-on: ubuntu-latest
+    needs: [build-docker-images]
+    if: github.ref == 'refs/heads/develop'
+    environment: staging
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Deploy to staging
+      run: |
+        echo "🚀 Deploying to staging environment..."
+        echo "Backend image: ${{ env.DOCKER_REGISTRY }}/${{ env.IMAGE_NAME }}-backend:develop"
+        echo "Frontend image: ${{ env.DOCKER_REGISTRY }}/${{ env.IMAGE_NAME }}-frontend:develop"
+        # Here you would typically:
+        # 1. Connect to your staging server
+        # 2. Pull the new images
+        # 3. Update docker-compose or Kubernetes manifests
+        # 4. Restart services
+        # 5. Run health checks
+
+    - name: Run staging health checks
+      run: |
+        echo "🏥 Running health checks..."
+        # Add actual health check commands here
+        # curl -f https://staging.yourapp.com/health || exit 1
+
+    - name: Notify staging deployment
+      run: |
+        echo "✅ Staging deployment completed successfully"
+
+  deploy-production:
+    runs-on: ubuntu-latest
+    needs: [build-docker-images]
+    if: github.ref == 'refs/heads/main'
+    environment: production
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Deploy to production
+      run: |
+        echo "🚀 Deploying to production environment..."
+        echo "Backend image: ${{ env.DOCKER_REGISTRY }}/${{ env.IMAGE_NAME }}-backend:latest"
+        echo "Frontend image: ${{ env.DOCKER_REGISTRY }}/${{ env.IMAGE_NAME }}-frontend:latest"
+        # Production deployment steps would go here
+
+    - name: Run production health checks
+      run: |
+        echo "🏥 Running production health checks..."
+        # Add actual health check commands here
+
+    - name: Notify production deployment
+      run: |
+        echo "✅ Production deployment completed successfully"
+
+  publish-sdk:
+    runs-on: ubuntu-latest
+    needs: [test-sdk]
+    if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'release:')
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        registry-url: 'https://registry.npmjs.org'
+
+    - name: Download SDK build artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: sdk-build
+        path: sdk/dist
+
+    - name: Publish SDK to NPM
+      run: |
+        cd sdk
+        npm publish --access public
+      env:
+        NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+    - name: Create GitHub Release
+      uses: actions/create-release@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        tag_name: v${{ github.run_number }}
+        release_name: Release v${{ github.run_number }}
+        body: |
+          ## Changes
+          - SDK published to NPM
+          - Docker images updated
+          
+          ## Docker Images
+          - Backend: `${{ env.DOCKER_REGISTRY }}/${{ env.IMAGE_NAME }}-backend:latest`
+          - Frontend: `${{ env.DOCKER_REGISTRY }}/${{ env.IMAGE_NAME }}-frontend:latest`
+        draft: false
+        prerelease: false

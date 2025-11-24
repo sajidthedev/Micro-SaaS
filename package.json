@@ -1,0 +1,30 @@
+{
+  "name": "feature-flag-manager",
+  "version": "1.0.0",
+  "description": "A comprehensive Micro-SaaS Feature Flag Manager built with MERN stack",
+  "main": "index.js",
+  "scripts": {
+    "dev": "concurrently \"npm run server:dev\" \"npm run client:dev\"",
+    "server:dev": "cd backend && npm run dev",
+    "client:dev": "cd frontend && npm start",
+    "server:prod": "cd backend && npm start",
+    "client:build": "cd frontend && npm run build",
+    "install:all": "npm install && cd backend && npm install && cd ../frontend && npm install && cd ../sdk && npm install",
+    "test": "concurrently \"cd backend && npm test\" \"cd frontend && npm test\"",
+    "docker:dev": "docker-compose -f docker-compose.dev.yml up",
+    "docker:prod": "docker-compose up"
+  },
+  "keywords": [
+    "feature-flags",
+    "micro-saas",
+    "mern-stack",
+    "websockets",
+    "multi-tenant",
+    "real-time"
+  ],
+  "author": "Sajid Nawaz",
+  "license": "MIT",
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
+}

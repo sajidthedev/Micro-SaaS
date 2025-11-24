@@ -1,0 +1,96 @@
+version: '3.8'
+
+services:
+  mongodb:
+    image: mongo:6.0
+    container_name: featureflag-mongodb-staging
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: staginguser
+      MONGO_INITDB_ROOT_PASSWORD: stagingpass
+      MONGO_INITDB_DATABASE: featureflag_staging
+    volumes:
+      - mongodb_staging_data:/data/db
+    networks:
+      - featureflag-staging-network
+    ports:
+      - "27018:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand('ping')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    container_name: featureflag-redis-staging
+    restart: unless-stopped
+    volumes:
+      - redis_staging_data:/data
+    networks:
+      - featureflag-staging-network
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  backend:
+    image: ghcr.io/${GITHUB_REPOSITORY}-backend:develop
+    container_name: featureflag-backend-staging
+    restart: unless-stopped
+    environment:
+      NODE_ENV: staging
+      PORT: 5000
+      MONGODB_URI: mongodb://staginguser:stagingpass@mongodb:27017/featureflag_staging?authSource=admin
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: staging-jwt-secret-change-in-production
+      JWT_REFRESH_SECRET: staging-jwt-refresh-secret-change-in-production
+      CORS_ORIGIN: http://localhost:3001
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - featureflag-staging-network
+    ports:
+      - "5001:5000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  frontend:
+    image: ghcr.io/${GITHUB_REPOSITORY}-frontend:develop
+    container_name: featureflag-frontend-staging
+    restart: unless-stopped
+    environment:
+      NODE_ENV: staging
+      REACT_APP_API_URL: http://localhost:5001/api
+      REACT_APP_SOCKET_URL: http://localhost:5001
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - featureflag-staging-network
+    ports:
+      - "3001:3000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  mongodb_staging_data:
+    driver: local
+  redis_staging_data:
+    driver: local
+
+networks:
+  featureflag-staging-network:
+    driver: bridge

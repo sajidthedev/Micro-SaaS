@@ -1,0 +1,90 @@
+name: Code Quality
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  eslint:
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        component: [backend, frontend, sdk]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        cache-dependency-path: ${{ matrix.component }}/package-lock.json
+
+    - name: Install dependencies
+      run: |
+        cd ${{ matrix.component }}
+        npm ci
+
+    - name: Run ESLint
+      run: |
+        cd ${{ matrix.component }}
+        npm run lint || true
+
+  prettier:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+
+    - name: Install Prettier
+      run: npm install -g prettier
+
+    - name: Check code formatting
+      run: |
+        prettier --check "**/*.{js,jsx,ts,tsx,json,css,md}" \
+          --ignore-path .gitignore \
+          --ignore-path .prettierignore || echo "Formatting issues found"
+
+  dependency-check:
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        component: [backend, frontend, sdk]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+        cache: 'npm'
+        cache-dependency-path: ${{ matrix.component }}/package-lock.json
+
+    - name: Install dependencies
+      run: |
+        cd ${{ matrix.component }}
+        npm ci
+
+    - name: Run npm audit
+      run: |
+        cd ${{ matrix.component }}
+        npm audit --audit-level=high --production || true
+
+    - name: Check for outdated packages
+      run: |
+        cd ${{ matrix.component }}
+        npm outdated || true
